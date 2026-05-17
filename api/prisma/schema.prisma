@@ -1,0 +1,67 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model User {
+  id String @id @default(uuid())
+  name String
+  email String @unique
+  passwordHash String
+
+  urls ShortUrl[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model ShortUrl {
+  id String @id @default(uuid())
+  shortKey String @unique
+  longUrl String
+
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id])
+
+  isActive Boolean @default(true)
+  clickCount Int @default(0)
+
+  clicks ClickEvent[]
+  expiresAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([shortKey])
+  @@index([userId])
+  @@index([createdAt])
+}
+
+
+model ClickEvent {
+  id          String    @id @default(uuid())
+
+  shortUrlId  String
+  shortUrl    ShortUrl  @relation(fields: [shortUrlId], references: [id])
+
+  shortKey    String
+  ipAddress   String?
+  userAgent   String?
+  referrer    String?
+
+  createdAt   DateTime  @default(now())
+
+  @@index([shortUrlId])
+  @@index([shortKey])
+  @@index([createdAt])
+}
+

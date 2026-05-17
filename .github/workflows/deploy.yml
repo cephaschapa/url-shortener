@@ -1,0 +1,125 @@
+name: Deploy to EKS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ${{ vars.AWS_REGION }}
+  EKS_CLUSTER_NAME: ${{ vars.EKS_CLUSTER_NAME }}
+  ECR_API_REPOSITORY: ${{ vars.ECR_API_REPOSITORY }}
+  ECR_WORKER_REPOSITORY: ${{ vars.ECR_WORKER_REPOSITORY }}
+  ECR_WEB_REPOSITORY: ${{ vars.ECR_WEB_REPOSITORY }}
+  KUSTOMIZE_OVERLAY: deploy/k8s/overlays/production
+  NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
+  NEXT_PUBLIC_APP_BASE_URL: ${{ vars.NEXT_PUBLIC_APP_BASE_URL }}
+
+jobs:
+  deploy:
+    name: Build, push, deploy
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set image tag
+        id: meta
+        run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push API
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          docker build -f api/Dockerfile \
+            -t "$ECR_REGISTRY/$ECR_API_REPOSITORY:$IMAGE_TAG" \
+            -t "$ECR_REGISTRY/$ECR_API_REPOSITORY:latest" \
+            ./api
+          docker push "$ECR_REGISTRY/$ECR_API_REPOSITORY:$IMAGE_TAG"
+          docker push "$ECR_REGISTRY/$ECR_API_REPOSITORY:latest"
+
+      - name: Build and push worker
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          docker build -f api/Dockerfile.worker \
+            -t "$ECR_REGISTRY/$ECR_WORKER_REPOSITORY:$IMAGE_TAG" \
+            -t "$ECR_REGISTRY/$ECR_WORKER_REPOSITORY:latest" \
+            ./api
+          docker push "$ECR_REGISTRY/$ECR_WORKER_REPOSITORY:$IMAGE_TAG"
+          docker push "$ECR_REGISTRY/$ECR_WORKER_REPOSITORY:latest"
+
+      - name: Build and push web
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          docker build -f web/Dockerfile \
+            --build-arg NEXT_PUBLIC_API_URL="$NEXT_PUBLIC_API_URL" \
+            --build-arg NEXT_PUBLIC_APP_BASE_URL="$NEXT_PUBLIC_APP_BASE_URL" \
+            -t "$ECR_REGISTRY/$ECR_WEB_REPOSITORY:$IMAGE_TAG" \
+            -t "$ECR_REGISTRY/$ECR_WEB_REPOSITORY:latest" \
+            ./web
+          docker push "$ECR_REGISTRY/$ECR_WEB_REPOSITORY:$IMAGE_TAG"
+          docker push "$ECR_REGISTRY/$ECR_WEB_REPOSITORY:latest"
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+
+      - uses: imranismail/setup-kustomize@v2
+
+      - name: Update kubeconfig
+        run: aws eks update-kubeconfig --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION"
+
+      - name: Set Kustomize image tags
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          cd "$KUSTOMIZE_OVERLAY"
+          kustomize edit set image \
+            url-shortener-api="$ECR_REGISTRY/$ECR_API_REPOSITORY:$IMAGE_TAG" \
+            url-shortener-worker="$ECR_REGISTRY/$ECR_WORKER_REPOSITORY:$IMAGE_TAG" \
+            url-shortener-web="$ECR_REGISTRY/$ECR_WEB_REPOSITORY:$IMAGE_TAG"
+
+      - name: Ensure namespace secrets exist
+        run: |
+          kubectl get namespace url-shortener >/dev/null 2>&1 || kubectl apply -f deploy/k8s/base/namespace.yaml
+          if ! kubectl -n url-shortener get secret url-shortener-secrets >/dev/null 2>&1; then
+            echo "::error::Create secret url-shortener-secrets in namespace url-shortener before first deploy."
+            exit 1
+          fi
+
+      - name: Run database migrations
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          kubectl -n url-shortener delete job prisma-migrate --ignore-not-found=true
+          sed "s|url-shortener-api:latest|$ECR_REGISTRY/$ECR_API_REPOSITORY:$IMAGE_TAG|g" deploy/k8s/base/migrate-job.yaml | kubectl apply -f -
+          kubectl -n url-shortener wait --for=condition=complete job/prisma-migrate --timeout=300s
+
+      - name: Deploy to EKS
+        run: kubectl apply -k "$KUSTOMIZE_OVERLAY"
+
+      - name: Wait for rollouts
+        run: |
+          kubectl -n url-shortener rollout status deployment/api --timeout=300s
+          kubectl -n url-shortener rollout status deployment/worker --timeout=300s
+          kubectl -n url-shortener rollout status deployment/web --timeout=300s

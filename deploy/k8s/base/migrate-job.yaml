@@ -1,0 +1,24 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: prisma-migrate
+  namespace: url-shortener
+  labels:
+    app: prisma-migrate
+spec:
+  ttlSecondsAfterFinished: 300
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: url-shortener-api:latest
+          imagePullPolicy: Always
+          command:
+            - sh
+            - -c
+            - npx prisma migrate deploy
+          envFrom:
+            - secretRef:
+                name: url-shortener-secrets

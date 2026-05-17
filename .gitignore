@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Build / generated
+api/generated/
+web/.next/
+web/out/
+dist/
+*.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Kubernetes secrets (use cluster secrets instead)
+deploy/k8s/**/secret.yaml
+!deploy/k8s/**/secret.example.yaml

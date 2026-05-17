@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: url-shortener-config
+  namespace: url-shortener
+data:
+  FRONTEND_URL: "https://app.example.com"
+  APP_BASE_URL: "https://short.example.com"
+  # Point to ElastiCache endpoint in AWS
+  REDIS_HOST: "CHANGE_ME.elasticache.amazonaws.com"
+  REDIS_PORT: "6379"
